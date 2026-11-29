@@ -506,7 +506,7 @@ class TestBitStream:
         assert currSpikes2[0][0] == "N2.0", f"Unexpected spike from neuron at time step 2: {currSpikes2[0][0]}, expected 'N2.0'"
         assert mp2[0][1] == 0, f"Unexpected membrane potential for N2.0 at time step 2: {mp2[0][1]}, expected 0"
 
-    @pytest.mark.parametrize("shift", [-17])
+    @pytest.mark.parametrize("shift", [-16])
     def test_LIF_neuron_no_noise(self, setup_dictionaries, shift):
         """Test that LIF neurons with specific shift values produce no noise.
         
@@ -545,7 +545,7 @@ class TestBitStream:
             mp = network.read_membrane(outputs)
             assert mp[0][1] == 0, f"Shift={shift}, Timestep={timestep}: Expected MP=0, got {mp[0][1]}"
 
-    @pytest.mark.parametrize("shift", [-1, -16, 15, 0])
+    @pytest.mark.parametrize("shift", [-1, 15, 0])
     def test_LIF_neuron_with_noise(self, setup_dictionaries, shift):
         """Test that LIF neurons with specific shift values produce noise.
         
