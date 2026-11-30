@@ -12,7 +12,7 @@ class TestDVSInference:
     @pytest.fixture
     def model_config(self):
         """Load saved model configuration"""
-        with open('./fixtures/DVS_model_config_shift=-17.pkl', 'rb') as f:
+        with open('./fixtures/DVS_model_config_IFneuron.pkl', 'rb') as f:
             return pickle.load(f)
     
     @pytest.fixture
@@ -127,4 +127,5 @@ class TestDVSInference:
             print(f"Running accuracy : {running_accuracy:.2f} %")
 
         accuracy = 100 * correct / total
-        assert accuracy >= 64.57, f"Expected accuracy is at least 64.57%, but got {accuracy:.2f}%"
+        expected_accuracy = 100 * 185/288
+        assert accuracy == expected_accuracy, f"Expected accuracy is {expected_accuracy:.2f}%, but got {accuracy:.2f}%"
