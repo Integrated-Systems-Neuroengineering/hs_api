@@ -14,7 +14,7 @@ class TestMicrophase(_FastBase):
             numberAxons=numberAxons,
             numberNeurons=numberAxons,
             weight=1,
-            neuron_model=ANN_neuron(0, shift=-17),
+            neuron_model=ANN_neuron(0, nu=-17),
             fully_connect_axons_to_neurons=False)
         currSpikes1 = network.step(inputs)
         mp1 = network.read_membrane(outputs)

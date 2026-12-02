@@ -10,3 +10,4 @@ vivado*.jou
 vivado*.log
 vivado*.backup.*
 .Xil/
+doc/build/

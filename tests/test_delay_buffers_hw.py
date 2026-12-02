@@ -38,7 +38,7 @@ def axon_delay(core, row, delay):
 
 
 def _net(syn, theta, syn_64bit=False, syn_delay=0):
-    neuron = LIF_neuron(threshold=theta, shift=-17, leak=63)
+    neuron = LIF_neuron(theta=theta, nu=-17, Lambda=63)
     net = CRI_network(axons={ax: [("N0", w)] for ax, w in syn.items()}, connections={"N0": ([], neuron)},
                       outputs=["N0"], target="CRI", coreID=_CORE_ID, syn_64bit=syn_64bit, syn_delay=syn_delay)
     if syn_64bit:

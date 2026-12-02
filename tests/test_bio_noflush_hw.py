@@ -97,7 +97,7 @@ def _model(f):
 
 def _hardware(f):
     axons = {ax: [("N0", w)] for ax, w in f["syn"].items()}
-    neuron = LIF_neuron(threshold=f["theta"], shift=-17, leak=63,
+    neuron = LIF_neuron(theta=f["theta"], nu=-17, Lambda=63,
                         refractory_max=f.get("refractory_max", 0),
                         soft_reset_en=f.get("soft_reset", False))
     net = CRI_network(axons=axons, connections={"N0": ([], neuron)}, outputs=["N0"],

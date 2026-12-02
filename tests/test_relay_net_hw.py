@@ -18,7 +18,7 @@ READ = [0, 1, 2, 3, 17, 33, 48, 63]
 
 
 def test_relaynet():
-    neuron = LIF_neuron(threshold=BIG + 31, shift=-17, leak=63)
+    neuron = LIF_neuron(theta=BIG + 31, nu=-17, Lambda=63)
     axons = {"A%d" % i: [("N%d" % i, 100)] for i in range(64)}
     conns = {"N%d" % i: ([], neuron) for i in range(64)}
     names = ["N%d" % i for i in READ]

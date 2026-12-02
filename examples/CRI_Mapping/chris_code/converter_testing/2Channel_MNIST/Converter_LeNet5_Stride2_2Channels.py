@@ -15,7 +15,7 @@ Implements clock cycle and hbmaccesses recording
 Meant for two-channel data
 '''
 
-N = ANN_neuron(threshold = 0, shift = 0)   #neuron mode
+N = ANN_neuron(theta = 0, nu = 0)   #neuron mode
 kernel_size = 5      #kernel size of convolutional layers
 stride = 2           #stride of convolutional layers
 input_res = 90       #resolution of input MNIST image

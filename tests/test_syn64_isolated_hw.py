@@ -24,7 +24,7 @@ def _run(syn64):
         fc.bitstream_features = fake; hn.bitstream_features = fake
         nowait = lambda *a, **k: ([], 0, 0)        # flush_spikes only reads; a card without these features never
         fc.flush_spikes = nowait; hn.flush_spikes = nowait   # sends the step-done packet, so do not wait for it
-    model = ANN_neuron(300, shift=-17)
+    model = ANN_neuron(300, nu=-17)
     connections = {f"N1.{i}": ([], model) for i in range(N)}
     axons = {f"D{i}": [(f"N1.{i}", 1000)] for i in range(N)}
     kw = {}

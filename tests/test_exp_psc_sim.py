@@ -12,7 +12,7 @@ decay_ex = 3354
 steps = 12
 
 axons = {"A0": [("N0", weight)]}
-neuron = LIF_neuron(threshold=theta, shift=-17, leak=63, decay_ex=decay_ex)
+neuron = LIF_neuron(theta=theta, nu=-17, Lambda=63, decay_ex=decay_ex)
 connections = {"N0": ([], neuron)}
 
 net = CRI_network(axons=axons, connections=connections, outputs=["N0"], target="simpleSim")

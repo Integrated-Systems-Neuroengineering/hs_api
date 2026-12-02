@@ -10,7 +10,7 @@ import hs_api.single_core_conductance_STDP as p2
 CORE = int(os.environ.get("HIAER_CORE_ID", 1))
 DELAY, STEPS = 40, 60
 def test_syn64_long_delay():
-    model = ANN_neuron(300, shift=-17)
+    model = ANN_neuron(300, nu=-17)
     connections = {f"N1.{i}": ([(f"N1.{16 + i}", 1)] if i < 16 else [], model) for i in range(32)}
     axons = {f"A{i}": [(f"N1.{i}", 1000)] for i in range(16)}
     net = CRI_network(axons=axons, connections=connections, outputs=[f"N1.{i}" for i in range(32)], target="CRI",

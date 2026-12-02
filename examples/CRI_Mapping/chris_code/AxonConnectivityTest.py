@@ -32,7 +32,7 @@ def test(numberAxons, numberNeurons, weight):
 
 #parameters
 threshold = 1
-N = ANN_neuron(threshold, shift = 0)
+N = ANN_neuron(threshold, nu = 0)
 numberAxons = 16000
 numberNeurons = 1
 #weight = math.ceil(threshold/numberAxons)

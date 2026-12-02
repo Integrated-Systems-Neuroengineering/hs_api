@@ -58,11 +58,11 @@ W_DRIVE, W_SYN = 200, 50
 
 
 def _src_model():
-    return LIF_neuron(threshold=100, shift=-17, leak=63)
+    return LIF_neuron(theta=100, nu=-17, Lambda=63)
 
 
 def _dst_model():
-    return LIF_neuron(threshold=BIG, shift=-17, leak=63)
+    return LIF_neuron(theta=BIG, nu=-17, Lambda=63)
 
 
 def _to_s32(v):

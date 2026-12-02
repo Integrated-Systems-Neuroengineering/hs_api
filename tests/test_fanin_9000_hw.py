@@ -8,7 +8,7 @@ from hs_api.neuron_models import ANN_neuron
 from rec29_common import read_status
 CORE = int(os.environ.get("HIAER_CORE_ID", 1)); N = 9000
 def test_fanin_9000():
-    model = ANN_neuron(4 * N, shift=-17)
+    model = ANN_neuron(4 * N, nu=-17)
     axons = {f"A{i}": [("N1.0", 1)] for i in range(N)}
     net = CRI_network(axons=axons, connections={"N1.0": ([], model)}, outputs=["N1.0"], target="CRI", coreID=CORE)
     net.step([f"A{i}" for i in range(N)])

@@ -11,7 +11,7 @@ import hs_api.single_core_conductance_STDP as p2
 CORE = int(os.environ.get("HIAER_CORE_ID", 1))
 N, FAN, STEPS = 2048, 8, 30
 def test_heavy_spike_psc():
-    model = LIF_neuron(threshold=400, shift=-17, leak=63)
+    model = LIF_neuron(theta=400, nu=-17, Lambda=63)
     connections = {f"N1.{i}": ([(f"N1.{(i * 7 + k * 613 + 1) % N}", 40) for k in range(FAN)], model) for i in range(N)}
     axons = {f"A{i}": [(f"N1.{i}", 600)] for i in range(N)}
     outputs = [f"N1.{i}" for i in range(N)]

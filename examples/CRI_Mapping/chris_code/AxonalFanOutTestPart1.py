@@ -4,7 +4,7 @@ import concurrent.futures as cf
 
 #parameters
 threshold = 1
-N = ANN_neuron(threshold, shift = 0)
+N = ANN_neuron(threshold, nu = 0)
 numberAxons = 1
 numberN1 = 1
 numberN2 = 4095 #max without binwidth issue

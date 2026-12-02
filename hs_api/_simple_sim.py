@@ -459,20 +459,20 @@ class simple_sim:
 
     def get_perturbMag(self):
         perturbs = [
-            self.connections[key][1].get_shift() for key in self.connections.keys()
+            self.connections[key][1].get_nu() for key in self.connections.keys()
         ]  # get the nth element of each tuple which is neuron model
         return perturbs
 
     def get_threshold(self):
         threshs = [
-            self.connections[key][1].get_threshold() for key in self.connections.keys()
+            self.connections[key][1].get_theta() for key in self.connections.keys()
         ]  # get the nth element of each tuple which is neuron model
         return threshs
 
     def get_leak(self):
         # breakpoint()
         leaks = [
-            self.connections[key][1].get_leak() for key in self.connections.keys()
+            self.connections[key][1].get_Lambda() for key in self.connections.keys()
         ]  # get the nth element of each tuple which is neuron model
         return leaks
 

@@ -4,7 +4,7 @@ import concurrent.futures as cf
 
 #parameters
 threshold = 1
-N = ANN_neuron(threshold, shift = 0)
+N = ANN_neuron(threshold, nu = 0)
 numberAxons = 1
 numberN1 = 4096
 numberN2 = 1

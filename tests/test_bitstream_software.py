@@ -128,7 +128,7 @@ class TestBitStream:
             numberAxons=512, 
             numberNeurons=1, 
             weight=1, 
-            neuron_model=ANN_neuron(0, shift=0)
+            neuron_model=ANN_neuron(0, nu=0)
         )
         
         currSpikes1 = network.step(inputs) #0th time step
@@ -171,7 +171,7 @@ class TestBitStream:
             numberAxons=513, 
             numberNeurons=1, 
             weight=1, 
-            neuron_model=ANN_neuron(0, shift=0)
+            neuron_model=ANN_neuron(0, nu=0)
         )
         
         currSpikes1 = network.step(inputs) #0th time step
@@ -222,8 +222,8 @@ class TestBitStream:
             numberN2=1, 
             weightAxon_N1=1, 
             weightN1_N2=1, 
-            neuron_model1=ANN_neuron(-1, shift=0), 
-            neuron_model2=ANN_neuron(0, shift=0)
+            neuron_model1=ANN_neuron(-1, nu=0), 
+            neuron_model2=ANN_neuron(0, nu=0)
         )
 
         _ = network.step([]) #0th time step
@@ -275,7 +275,7 @@ class TestBitStream:
             numberAxons=3, 
             numberNeurons=1, 
             weight=[0, -1, 1],   #weight of A0 is 0, A1 is -1, A2 is 1
-            neuron_model=LIF_neuron(threshold=20, shift=0, leak=63)
+            neuron_model=LIF_neuron(theta=20, nu=0, Lambda=63)
         )
         
         FPGA_Vs = []   # membrane potential trace
@@ -352,8 +352,8 @@ class TestBitStream:
                 numberN2=1, 
                 weightAxon_N1=1, 
                 weightN1_N2=1, 
-                neuron_model1=ANN_neuron(0, shift=0), 
-                neuron_model2=ANN_neuron(0, shift=0)
+                neuron_model1=ANN_neuron(0, nu=0), 
+                neuron_model2=ANN_neuron(0, nu=0)
             )
 
             # Time step 0: Activate axon
@@ -410,7 +410,7 @@ class TestBitStream:
             numberAxons=1,
             numberNeurons=1,
             weight=0,  # No actual input weight
-            neuron_model=LIF_neuron(threshold=0, shift=shift, leak=63)
+            neuron_model=LIF_neuron(theta=0, nu=shift, Lambda=63)
         )
         
         # Run for 100 timesteps and verify MP is 0 at each step
@@ -449,7 +449,7 @@ class TestBitStream:
             numberAxons=1,
             numberNeurons=1,
             weight=0,  # No actual input weight
-            neuron_model=LIF_neuron(threshold=0, shift=shift, leak=63)
+            neuron_model=LIF_neuron(theta=0, nu=shift, Lambda=63)
         )
         
         # Run for 100 time steps and collect membrane potentials
@@ -501,7 +501,7 @@ class TestBitStream:
             numberAxons=1,
             numberNeurons=1,
             weight=1,
-            neuron_model=ANN_neuron(0, shift=0)
+            neuron_model=ANN_neuron(0, nu=0)
         )
         
         # time step 0: Activate axon
@@ -520,7 +520,7 @@ class TestBitStream:
             numberAxons=1,
             numberNeurons=1,
             weight=1,
-            neuron_model=ANN_neuron(1, shift=0)
+            neuron_model=ANN_neuron(1, nu=0)
         )
         
         # time step 0: Activate axon

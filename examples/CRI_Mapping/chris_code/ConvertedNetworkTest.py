@@ -5,7 +5,7 @@ import torchvision
 import torchvision.transforms as transforms
 from hs_api.neuron_models import ANN_neuron
 
-N = ANN_neuron(threshold = 1, shift = 0)
+N = ANN_neuron(theta = 1, nu = 0)
 input_size = 784
 
 #binarize MNIST image

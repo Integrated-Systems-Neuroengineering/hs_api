@@ -55,7 +55,7 @@ def test_plasticity_protocol():
         hn = importlib.import_module("hs_bridge.network")    # the module: hs_bridge re-exports its class 'network'
         hn.bitstream_features = fake
     r = random.Random(14)
-    model = ANN_neuron(300, shift=-17)
+    model = ANN_neuron(300, nu=-17)
     NP = 24
     connections = {f"N1.{i}": ([], model) for i in range(NP)}
     axons = {f"D{i}": [(f"N1.{i}", 1000)] for i in range(NP)}

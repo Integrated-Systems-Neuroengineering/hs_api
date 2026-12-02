@@ -9,7 +9,7 @@ import hs_api.single_core_conductance_STDP as p2
 from rec29_common import read_status
 CORE = int(os.environ.get("HIAER_CORE_ID", 1)); N, DELAY, STEPS = 1100, 5, 8
 def test_delay_overflow():
-    model = ANN_neuron(4 * N, shift=-17)
+    model = ANN_neuron(4 * N, nu=-17)
     axons = {f"A{i}": [("N1.0", 1)] for i in range(N)}
     net = CRI_network(axons=axons, connections={"N1.0": ([], model)}, outputs=["N1.0"], target="CRI", coreID=CORE,
                       syn_64bit=True, syn_delay=DELAY)
