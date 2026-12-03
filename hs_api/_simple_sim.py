@@ -8,6 +8,20 @@ from fxpmath import Fxp
 from fxpmath.functions import leftshiftArr, rightshiftArr
 
 
+def _wrap12(x):
+    """Two's-complement wrap to 12 bits, like the RTL's 12-bit signed I_ex/I_in registers
+    (hw_ref_model.wrap12): 2047 + 1 -> -2048."""
+    x = np.asarray(x, dtype=np.int64)
+    return ((x + 2048) & 0xFFF) - 2048
+
+
+def _negative_part(weights):
+    """Keep only the negative (inhibitory) entries of a weight matrix, sparse or dense."""
+    if hasattr(weights, "minimum"):
+        return weights.minimum(0)
+    return np.minimum(weights, 0)
+
+
 def load_network(input, connex, output):
     """Loads the network specification.
 
@@ -367,6 +381,7 @@ class simple_sim:
             np.zeros(numNeurons), dtype=self.formatDict["membrane_potential"]
         )
         self.I_ex = np.zeros(numNeurons, dtype=np.int32)
+        self.I_in = np.zeros(numNeurons, dtype=np.int32)
         self.firedNeurons = []  # np.array([], dtype=np.single)
 
     """
@@ -463,13 +478,13 @@ class simple_sim:
         ]  # get the nth element of each tuple which is neuron model
         return perturbs
 
-    def get_threshold(self):
+    def get_theta(self):
         threshs = [
             self.connections[key][1].get_theta() for key in self.connections.keys()
         ]  # get the nth element of each tuple which is neuron model
         return threshs
 
-    def get_leak(self):
+    def get_Lambda(self):
         # breakpoint()
         leaks = [
             self.connections[key][1].get_Lambda() for key in self.connections.keys()
@@ -486,9 +501,12 @@ class simple_sim:
     def step_run(self, inputs):
         # breakpoint()
         #
-        leaks = np.array(self.get_leak())
-        decay_exs = np.array([self.connections[key][1].get_decay_ex() for key in self.connections.keys()])
-        threshs = self.get_threshold()
+        leaks = np.array(self.get_Lambda())
+        # getattr: ANN_neuron and models pickled before these fields existed have no decay_ex/decay_in
+        models = [self.connections[key][1] for key in self.connections.keys()]
+        decay_exs = np.array([getattr(m, 'decay_ex', 0) for m in models], dtype=np.int64)
+        decay_ins = np.array([getattr(m, 'decay_in', 0) for m in models], dtype=np.int64)
+        threshs = self.get_theta()
         perturbs = self.get_perturbMag()
         lifNeurons = np.where(np.array(self.get_model()) == 2)[0]
         memLessNeurons = np.where(np.array(self.get_model()) == 0)[0]
@@ -550,18 +568,31 @@ class simple_sim:
             #update LIF neurons
             #
             if lifNeurons.size > 0:
+                # Lambda >= 32 means no leak (hw_ref_model: "leak>=32 -> 0"). Clamping to 32 and
+                # floor-dividing is NOT the same for negative V: -492 // 2**32 = -1, so V would
+                # creep up by 1 every step. Use exactly 0 instead.
                 clamped_leaks = np.where(leaks[lifNeurons] >= 32, 32, leaks[lifNeurons])
                 leak_terms = self.membranePotentials[lifNeurons] // np.power(2, clamped_leaks)
+                leak_terms = np.where(leaks[lifNeurons] >= 32, 0, leak_terms)
                 self.membranePotentials[lifNeurons] = self.membranePotentials[lifNeurons] - leak_terms      
 
             #update ANN neurons
             if memLessNeurons.size > 0:
                 self.membranePotentials[memLessNeurons] = 0
-                # decay I_ex and add to V
-            psc_neurons = np.where(decay_exs > 0)[0]
+            # Exponential PSC (delta_mode=0), from hw_ref_model.py / internal_events_processor.v:
+            #   I' = wrap12((I * decay) >>> 12) for I_ex and I_in, then V += I_ex' + I_in'.
+            #   >> on numpy ints is an arithmetic shift (floor), like the RTL's >>>, so a
+            #   negative I_in decays toward -1, not 0.
+            psc_neurons = np.where((decay_exs > 0) | (decay_ins > 0))[0]
             if psc_neurons.size > 0:
-                self.I_ex[psc_neurons] = (self.I_ex[psc_neurons] * decay_exs[psc_neurons]) >> 12
-                self.membranePotentials[psc_neurons] = self.membranePotentials[psc_neurons] + self.I_ex[psc_neurons]
+                I_ex = self.I_ex[psc_neurons].astype(np.int64)
+                I_in = self.I_in[psc_neurons].astype(np.int64)
+                self.I_ex[psc_neurons] = _wrap12((I_ex * decay_exs[psc_neurons]) >> 12)
+                self.I_in[psc_neurons] = _wrap12((I_in * decay_ins[psc_neurons]) >> 12)
+                self.membranePotentials[psc_neurons] = (
+                    self.membranePotentials[psc_neurons]
+                    + self.I_ex[psc_neurons] + self.I_in[psc_neurons]
+                )
 
 
             # leakage = Fxp(self.membranePotentials, dtype=self.formatDict['membrane_potential'])
@@ -597,11 +628,21 @@ class simple_sim:
 
             # breakpoint()
             combinedUpdates = (membraneUpdates + membraneUpdatesAxon).transpose().get_val().toarray().flatten()
-            # Route positive weights to I_ex for PSC neurons, negative to V
-            for i in psc_neurons:
-                if combinedUpdates[i] >= 0:
-                    self.I_ex[i] += int(combinedUpdates[i])
-                    combinedUpdates[i] = 0
+            # PSC neurons: each synapse is routed by the sign of ITS weight (RTL Phase 2):
+            # weight >= 0 -> I_ex, weight < 0 -> I_in. Splitting the weight matrices keeps a
+            # +300 and a -500 arriving in the same step apart (their net sum would be wrong).
+            if psc_neurons.size > 0:
+                inh = (
+                    _negative_part(self.axonWeights.get_val()) @ a
+                    + _negative_part(self.neuronWeights.get_val()) @ spikeVec
+                )
+                inh = np.asarray(inh.todense() if hasattr(inh, "todense") else inh).flatten()
+                inh = np.rint(inh).astype(np.int64)
+                total = np.rint(combinedUpdates).astype(np.int64)
+                exc = total - inh
+                self.I_ex[psc_neurons] = _wrap12(self.I_ex[psc_neurons].astype(np.int64) + exc[psc_neurons])
+                self.I_in[psc_neurons] = _wrap12(self.I_in[psc_neurons].astype(np.int64) + inh[psc_neurons])
+                combinedUpdates[psc_neurons] = 0
             membranePotentials = self.membranePotentials + Fxp(combinedUpdates, dtype=self.formatDict["membrane_potential"])
             membranePotentials = membranePotentials.flatten()
             self.membranePotentials(membranePotentials)

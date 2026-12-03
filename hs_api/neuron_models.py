@@ -113,8 +113,8 @@ class LIF_neuron(neuron_model):
     """
 
     def __init__(self, theta, nu=-17, Lambda=63, refractory_max=0, dual_synapse_en=False, delay_value=0,
-                 shadow_uram_offset=0, legacy_noise_en=0,
-                 soft_reset_en=False, decay_ex=0, coba_mode=0, E_ex=0, E_in=0):
+             shadow_uram_offset=0, legacy_noise_en=0,
+             soft_reset_en=False, decay_ex=0, decay_in=0, coba_mode=0, E_ex=0, E_in=0):
         self.theta = theta
         self.nu = nu
         self.Lambda = Lambda
@@ -125,9 +125,7 @@ class LIF_neuron(neuron_model):
         self.legacy_noise_en = legacy_noise_en
         self.soft_reset_en = soft_reset_en
         self.decay_ex = decay_ex
-        self.coba_mode = coba_mode
-        self.E_ex = E_ex
-        self.E_in = E_in
+        self.decay_in = decay_in
 
     def get_theta(self):
         return self.theta
@@ -140,6 +138,29 @@ class LIF_neuron(neuron_model):
 
     def get_neuronModel(self):
         return 2
+
+    def get_refractory_max(self):
+        return getattr(self, 'refractory_max', 0)
+
+    def get_dual_synapse_en(self):
+        return getattr(self, 'dual_synapse_en', False)
+
+    def get_delay_value(self):
+        return getattr(self, 'delay_value', 0)
+
+    def get_soft_reset_en(self):
+        return getattr(self, 'soft_reset_en', False)
+
+    def get_decay_ex(self):
+        return getattr(self, 'decay_ex', 0)
+
+    def get_decay_in(self):
+        return getattr(self, 'decay_in', 0)
+
+    def get_shadow_uram_offset(self):
+        return getattr(self, 'shadow_uram_offset', 0)
+    def get_legacy_noise_en(self):
+        return getattr(self, 'legacy_noise_en', 0)
 
 
 class ANN_neuron(neuron_model):
