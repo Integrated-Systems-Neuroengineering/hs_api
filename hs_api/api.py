@@ -7,6 +7,7 @@ from bidict import bidict
 import os
 import copy
 import logging
+import numpy as np
 
 # handle the ordering of the elements of an entry in the neurons dictionary
 synapseIdx = 0
@@ -125,6 +126,8 @@ class CRI_network:
         self.connectome = None
         self._delay_queue = []
         self._delay_map = {}
+        self.syn_64bit = syn_64bit
+        self._check_hw_delays(axons, connections)
         self._preprocess_delayed_synapses()
         self.gen_connectome()
         # breakpoint()
@@ -149,7 +152,7 @@ class CRI_network:
                     obj.set_core(core)
                 self.connectome.pad_models()
                 import noc_compiler.hs_integration as _noc
-                self.noc_plan = _noc.plan_from_connectome(self.connectome)
+                self.noc_plan = _noc.plan_from_connectome(self.connectome, simDump=self.simDump)   # v15: router size from the card
             else:
                 if membership is not None:
                     self.connectome.apply_partition(membership)
@@ -205,14 +208,31 @@ class CRI_network:
         pathToFile = os.path.join(os.path.dirname(__file__), "magic.txt")
         return os.path.exists(pathToFile)
 
+    @staticmethod
+    def _hw_delay(syn, syn_64bit):
+        """v15: a synapse (target, weight, delay[, rule]) whose third element is an int (not a bool) carries a HARDWARE delay
+        of that many steps when syn_64bit=True (0..63, in the 64-bit synapse entry).  A bool (or any value with 32-bit
+        synapses) keeps the old meaning: True = software-delayed by the neuron model's delay_value.  Returns the delay or None."""
+        if not syn_64bit or len(syn) < 3 or isinstance(syn[2], bool) or not isinstance(syn[2], (int, np.integer)):
+            return None
+        return int(syn[2])
+
+    def _check_hw_delays(self, axons, connections):
+        for key, syns in list(axons.items()) + [(k, v[0]) for k, v in connections.items()]:
+            for syn in syns:
+                d = self._hw_delay(syn, self.syn_64bit)
+                if d is not None and not 0 <= d <= 63:
+                    raise ValueError("synapse %s -> %s: delay %d outside 0..63 steps" % (key, syn[0], d))
+
     def _preprocess_delayed_synapses(self):
-        """Move delayed synapses into synthetic axons before connectome is built."""
+        """Move delayed synapses into synthetic axons before connectome is built (the old software delay; hardware delays
+        given as an int with syn_64bit=True stay synapses, see _hw_delay)."""
         for neuron_key in list(self.userConnections.keys()):
             synapse_list, model = self.userConnections[neuron_key][0], self.userConnections[neuron_key][1]
             delay_val = getattr(model, 'delay_value', 0)
             kept = []
             for syn in synapse_list:
-                is_delayed = len(syn) == 3 and syn[2]
+                is_delayed = len(syn) == 3 and syn[2] and self._hw_delay(syn, self.syn_64bit) is None
                 if is_delayed:
                     axon_key = "_DELAY_" + neuron_key + "_" + syn[0]
                     self.userAxons[axon_key] = [(syn[0], syn[1])]
@@ -259,11 +279,12 @@ class CRI_network:
             synapses = self.userAxons[axonKey]
             for axonSynapse in synapses:
                 weight = axonSynapse[1]
-                delayed = axonSynapse[2] if len(axonSynapse) >= 3 else False
+                hwd = self._hw_delay(axonSynapse, self.syn_64bit)   # v15: hardware delay
+                delayed = (axonSynapse[2] if len(axonSynapse) >= 3 else False) if hwd is None else False
                 rule = axonSynapse[3] if len(axonSynapse) == 4 else 0     # plasticity rule slot
                 postsynapticNeuron = self.connectome.connectomeDict[axonSynapse[0]]
                 self.connectome.connectomeDict[axonKey].addSynapse(
-                    postsynapticNeuron, weight, delayed=delayed, rule=rule
+                    postsynapticNeuron, weight, delayed=delayed, rule=rule, delay=hwd
                 )
         # print("added axon synpases")
         for neuronKey in self.userConnections:
@@ -272,11 +293,12 @@ class CRI_network:
             # breakpoint()
             for neuronSynapse in synapses:
                 weight = neuronSynapse[1]
-                delayed = neuronSynapse[2] if len(neuronSynapse) >= 3 else False
+                hwd = self._hw_delay(neuronSynapse, self.syn_64bit)   # v15: hardware delay
+                delayed = (neuronSynapse[2] if len(neuronSynapse) >= 3 else False) if hwd is None else False
                 rule = neuronSynapse[3] if len(neuronSynapse) == 4 else 0     # plasticity rule slot
                 postsynapticNeuron = self.connectome.connectomeDict[neuronSynapse[0]]
                 self.connectome.connectomeDict[neuronKey].addSynapse(
-                    postsynapticNeuron, weight, delayed=delayed, rule=rule
+                    postsynapticNeuron, weight, delayed=delayed, rule=rule, delay=hwd
                 )
         # print("added neuron synapses")
 
@@ -399,6 +421,76 @@ class CRI_network:
             self.CRI.write_synapse(preIndex, index, weight, axonFlag)
         else:
             raise Exception("Invalid Target")
+
+    # ---------------------------------------------------------------- v15: per-axon delays and in-place weight updates
+    def _axon_places(self, key):
+        """[(core, input index)] of an axon: every core its targets are on (multi-core), or its own core (one core)."""
+        if getattr(self, "noc_plan", None) is not None:
+            return list(self.noc_plan["input_map"].get(key, []))
+        obj = self.connectome.get_neuron_by_key(key)
+        return [(self.CRI.core_target.get(obj.get_core(), obj.get_core()), obj.get_coreTypeIdx())]
+
+    def axon_rows(self):
+        """{(core, row): [axon keys]}: the axons that share a delay row (16 consecutive inputs of one core)."""
+        rows = {}
+        for key in self.userAxons:
+            for core, idx in self._axon_places(key):
+                rows.setdefault((core, idx // 16), []).append(key)
+        return rows
+
+    def set_axon_delays(self, delays):
+        """delays = {axon key: steps 0..63}: an input on that axon is applied that many steps later (CMD 14).  The hardware
+        keeps one delay per row of 16 inputs, so every axon in a row must get the same delay; axons not named keep the delay
+        they have (0 after loading).  A conflicting request is refused with nothing sent.  Returns {(core, row): delay}."""
+        if self.target != "CRI":
+            raise Exception("set_axon_delays needs target='CRI'")
+        from hs_bridge.FPGA_Execution.fpga_controller import set_axon_delay, bitstream_features, FEAT_AXON_DELAY_TABLE
+        cur = getattr(self, "_axon_delay", {})
+        want = dict(cur); want.update({k: int(v) for k, v in delays.items()})
+        for k, v in want.items():
+            if k not in self.userAxons: raise KeyError("%r is not an axon of this network" % (k,))
+            if not 0 <= v <= 63: raise ValueError("axon %s: delay %d outside 0..63" % (k, v))
+        rows = self.axon_rows(); out = {}
+        for (core, row), keys in rows.items():
+            if not any(k in delays for k in keys): continue
+            vals = {want.get(k, 0) for k in keys}
+            if len(vals) > 1:
+                raise ValueError("core %d input row %d holds axons %s, which would get different delays %s: the hardware keeps one "
+                                 "delay per row of 16 inputs" % (core, row, sorted(keys), sorted(vals)))
+            out[(core, row)] = vals.pop()
+        if not self.simDump:
+            for core in {c for c, _ in out}:
+                if not bitstream_features(core) & FEAT_AXON_DELAY_TABLE:
+                    raise RuntimeError("the bitstream on core %d has no axon delay table (CMD 14)" % core)
+        for (core, row), d in sorted(out.items()):
+            r = set_axon_delay(row, d, simDump=self.simDump, coreID=core)
+            if self.simDump: self.CRI.cmdDump.extend(r)
+        self._axon_delay = want
+        return out
+
+    def update_weights(self, changes):
+        """changes = {(pre key, post key): new weight}: change synapse weights on the card in place, between steps, without
+        reloading.  Multi-core networks: the plan is compiled again with the new weights (same placement and addresses; that
+        is checked), every core's HBM image is encoded again, and only the HBM rows whose contents changed are rewritten
+        (CMD 2).  Not with plasticity (the card owns those weights).  Returns {core: rows written}."""
+        if self.target != "CRI":
+            raise Exception("update_weights needs target='CRI'")
+        for (pre, post), w in changes.items():
+            obj = self.connectome.get_neuron_by_key(pre)
+            if obj is None: raise KeyError("%r is not in the network" % (pre,))
+            obj.get_synapse(post).set_weight(int(w))
+        if getattr(self, "noc_plan", None) is None:
+            for (pre, post), w in changes.items(): self.write_synapse(pre, post, w)
+            return {self.CRI.primary_core: len(changes)}
+        import noc_compiler.hs_integration as _noc
+        new = _noc.plan_from_connectome(self.connectome, simDump=self.simDump, route_blocks=self.noc_plan.get("route_blocks"))
+        for c in range(len(new["images"])):
+            a, b = self.noc_plan["images"][c], new["images"][c]
+            for f in ("neuron_idx", "spike_addrs", "host_map", "route", "host_axons", "num_inputs"):
+                if a.get(f) != b.get(f): raise RuntimeError("update_weights: core %d's %s changed when compiled again" % (c, f))
+        written = self.CRI.update_noc_weights(new)
+        self.noc_plan = new
+        return written
 
     # Update a list of synapses
     def write_listofSynapses(self, preKeys, postKeys, weights):
@@ -738,6 +830,40 @@ class CRI_network:
                     return (spikeList, spikeResult[1], spikeResult[2])
         else:
             raise Exception("Invalid Target")
+
+    def _cri_inputs(self, inputs):
+        """One step's input keys -> {core: [axon index]}, exactly as step() builds them for the CRI target."""
+        out = {}
+        if getattr(self, "noc_plan", None) is not None:
+            for symbol in inputs:
+                for core, idx in self.noc_plan["input_map"][symbol]:
+                    out.setdefault(core, []).append(idx)
+            return out
+        for symbol in inputs:
+            axonObj = self.connectome.get_neuron_by_key(symbol)
+            out.setdefault(axonObj.get_core(), []).append(axonObj.get_coreTypeIdx())
+        return out
+
+    def run_continuous(self, inputs, chunk=None):
+        """v15: run len(inputs) steps with the cores executing continuously (CMD 7 on every core), the host reading while they
+        run.  inputs: one list of axon keys per step, as step() takes them.  Returns (spikes, latency, hbmAcc): spikes[t] =
+        the output keys that spiked in step t (what step() returns for that step), latency and hbmAcc one value per chunk.
+        chunk: steps per chunk (default: as many as fit in every core's receive FIFO; see hs_bridge network.run_continuous).
+        The results equal len(inputs) calls of step(); on simpleSim it is exactly that.  Software-delayed synapses
+        (delayed=True without 64-bit synapses) are re-injected by the host between steps, which a continuous run cannot
+        do: such a network is refused (64-bit synapses with delay=<steps> are delayed in the hardware and run here)."""
+        if self.target != "CRI":
+            out = [self.step(list(x), target=self.target) for x in inputs]
+            return out, None, None
+        if self._delay_map or self._delay_queue:
+            raise RuntimeError("run_continuous: this network has software-delayed synapses (delayed=True), which the host "
+                               "re-injects between steps; use step(), or 64-bit synapses with delay=<steps> (hardware delays)")
+        res = self.CRI.run_continuous([self._cri_inputs(list(x)) for x in inputs], chunk)
+        if self.simDump or res is None: return None
+        spikes, lat, hbm = res
+        per = [[] for _ in inputs]
+        for sp in spikes: per[sp[0]].append(sp)
+        return [self._spike_keys(p) for p in per], lat, hbm
 
     def run_cont(self, inputs):
         """

@@ -15,7 +15,11 @@ delta_mode = 0 (exp-PSC), IEP lines 509-526, 1748-1860, 1950-1985:
   if refrac > 0:  refrac -= 1, V unchanged                  (currents/w still decay)
   else:
     CUBA  drive = Ix' (+ Ii')
-    COBA  drive = wrap24(Ix' * (E_ex - V[11:0])) >>> 12  (+ same for Ii', E_in)
+    COBA  bitstreams with feature bit 9 (v15, fix 37):
+            drive = floor(Ix' * (E_ex - V[11:0]) / 4096) + floor(Ii' * (V[11:0] - E_in) / 4096)
+            (Ii' is negative, so the second term is |Ii'| x (E_in - V): inhibition pulls V toward E_in)
+          v13 and v14 (p['rtl'] = 'v14'): bits 23:12 of Ix' * (E_ex - V[11:0]) and of Ii' * (E_in - V[11:0]) read as
+            UNSIGNED numbers (their >>> 12 is a logical shift); a negative product gives a large positive drive
     Vn = V - leak_term + drive_ex + drive_in - w' + noise  (leak>=32 -> 0, shift=-17 -> 0)
     eff = threshold - neuromod_bias
     if Vn > eff (signed):  spike, refrac = refractory_max,
@@ -42,7 +46,8 @@ def simulate(n_steps, inputs, p):
     n_steps : number of steps
     inputs  : dict step -> list of weights arriving at the neuron in that step
     p       : dict with keys delta_mode, threshold, refractory_max, soft_reset,
-              decay_ex, decay_in, decay_w, delta_w, coba_mode, E_ex, E_in, neuromod_bias
+              decay_ex, decay_in, decay_w, delta_w, coba_mode, E_ex, E_in, neuromod_bias, and rtl ('v15', the
+              default, or 'v14': the COBA arithmetic of the bitstream)
     returns : list of V after each step, list of bools (spiked in that step)
     """
     V, Ix, Ii, w, refrac = 0, 0, 0, 0, 0
@@ -60,8 +65,12 @@ def simulate(n_steps, inputs, p):
             else:
                 if p.get('coba_mode', 0):
                     v12 = wrap12(V)
-                    dex = wrap24(Ixd * (p.get('E_ex', 0) - v12)) >> 12
-                    din = wrap24(Iid * (p.get('E_in', 0) - v12)) >> 12
+                    if p.get('rtl', 'v15') == 'v14':
+                        dex = (wrap24(Ixd * (p.get('E_ex', 0) - v12)) & 0xFFFFFF) >> 12
+                        din = (wrap24(Iid * (p.get('E_in', 0) - v12)) & 0xFFFFFF) >> 12
+                    else:
+                        dex = wrap24(Ixd * (p.get('E_ex', 0) - v12)) >> 12
+                        din = wrap24(Iid * (v12 - p.get('E_in', 0))) >> 12
                 else:
                     dex, din = Ixd, Iid
                 Vn = wrap32(V + dex + din - wd)

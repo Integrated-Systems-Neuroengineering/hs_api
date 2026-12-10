@@ -207,8 +207,17 @@ def send_cmd13_psc_params(fpga_controller=None, **kwargs):
         )
     """
     from hs_bridge.wrapped_dmadump import dmadump
+    # v15 (S40): biological mode on a core the card cannot run in that mode is refused and nothing is sent: more than 65,536
+    # neurons on any bitstream, or 65,536 on one without feature bit 11 (fix 40).  The core's size is the last CMD 4 sent to it.
+    from hs_bridge.FPGA_Execution import fpga_controller as _fc
+    core = int(kwargs.get('coreID', 0)); bio = int(kwargs.get('delta_mode', 1)) == 0
+    if bio:
+        n_in, n_out = _fc._core_size.get(core, (0, 0))
+        why = _fc.capacity_refusal(core, n_in, n_out, bio=True)
+        if why: raise RuntimeError("v15 (S40): biological mode refused, CMD 13 not sent: " + why)
     data = build_cmd13_packet(**kwargs)
     dmadump.dma_dump_write(data, len(data), 1, 0, 0, 0, dmadump.DmaMethodNormal)
+    _fc._core_bio[core] = bio
     log.info("CMD 13 sent: delta_mode=%d, stdp_enable=%d, coba_mode=%d",
              kwargs.get('delta_mode', 1),
              kwargs.get('stdp_enable', 0),
