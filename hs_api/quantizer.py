@@ -2,7 +2,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import copy
-from spikingjelly.clock_driven.neuron import MultiStepLIFNode
 from spikingjelly.activation_based.neuron import IFNode, LIFNode
 from snntorch import spikegen
 from spikingjelly.activation_based import encoding
@@ -42,8 +41,7 @@ def isSNNLayer(layer):
     """
 
     # Check by isinstance for standard imports
-    if (isinstance(layer, MultiStepLIFNode)
-        or isinstance(layer, LIFNode)
+    if (isinstance(layer, LIFNode)
         or isinstance(layer, IFNode)
         or isinstance(layer, Custom_LIFNode)
         or isinstance(layer, Custom_IFNode)):

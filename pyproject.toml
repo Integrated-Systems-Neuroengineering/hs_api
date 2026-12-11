@@ -17,7 +17,7 @@ fxpmath = {path = "../fxpmath", develop = true}
 
 [tool.poetry.group.apps.dependencies]
 matplotlib = "^3.9.2"
-spikingjelly = "^0.0.0.0.14"
+spikingjelly = ">=0.0.0.0.14"
 snntorch = "^0.9.1"
 tensorboard = "^2.18.0"
 

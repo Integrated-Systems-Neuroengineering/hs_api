@@ -2,7 +2,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import copy
-from spikingjelly.clock_driven.neuron import MultiStepLIFNode
 from spikingjelly.activation_based.neuron import IFNode, LIFNode
 from snntorch import spikegen
 from spikingjelly.activation_based import encoding
@@ -41,12 +40,15 @@ def isSNNLayer(layer):
     True
     """
 
-    return (
-        isinstance(layer, MultiStepLIFNode)
-        or isinstance(layer, LIFNode)
+    # Check by isinstance for standard imports
+    if (isinstance(layer, LIFNode)
         or isinstance(layer, IFNode)
-        or isinstance(layer, Custom_LIFNode)
-    )
+        or isinstance(layer, Custom_LIFNode)):
+        return True
+
+    # Check by class name for dynamically imported modules
+    class_name = layer.__class__.__name__
+    return class_name in ['Custom_LIFNode', 'Custom_IFNode', 'MultiStepLIFNode', 'LIFNode', 'IFNode']
 
 
 def weight_quantization(b):
