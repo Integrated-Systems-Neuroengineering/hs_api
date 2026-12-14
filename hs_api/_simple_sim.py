@@ -21,6 +21,15 @@ def _wrap24(x):
     return ((x + 8388608) & 0xFFFFFF) - 8388608
 
 
+def _dense_int(x):
+    """A sparse or dense column/vector of synaptic sums as a flat int64 array."""
+    x = np.asarray(x.todense() if hasattr(x, "todense") else x).flatten()
+    return np.rint(x).astype(np.int64)
+
+
+MAX_SYN_DELAY = 63  # 6-bit delay field of the 64-bit synapse entry
+
+
 def _negative_part(weights):
     """Keep only the negative (inhibitory) entries of a weight matrix, sparse or dense."""
     if hasattr(weights, "minimum"):
@@ -349,8 +358,21 @@ def run_sim():
 
 
 class simple_sim:
-    def __init__(self, axons, connections, outputs):
+    def __init__(self, axons, connections, outputs, syn_delay=0, synapse_delays=None):
+        """
+        syn_delay : int, 0-63
+            network-wide synapse delay in steps (CRI_network(syn_delay=d); on the hardware the
+            6-bit delay field of every 64-bit synapse entry).
+        synapse_delays : dict, optional
+            per-synapse overrides, {("axon" | "neuron", pre_index, post_index): delay}, with the
+            simulator's internal indices.  Synapses not listed use syn_delay.
+        """
         self.stepNum = 0
+        self.syn_delay = int(syn_delay)
+        self.synapse_delays = dict(synapse_delays or {})
+        for d in [self.syn_delay] + list(self.synapse_delays.values()):
+            if not 0 <= int(d) <= MAX_SYN_DELAY:
+                raise ValueError("synapse delay %d outside 0-%d" % (d, MAX_SYN_DELAY))
         self.formatDict = {
             "membrane_potential": "fxp-s35/0",
             "synapse_weights": "fxp-s16/0",
@@ -372,6 +394,7 @@ class simple_sim:
         # self.timesteps = range(len(inputs)) #TODO What if not every timestep is enumerated in inputs
         self.numNeurons = len(connections)
         self.gen_weights()
+        self._gen_delay_groups()
 
         self.initialize_sim_vars(self.numNeurons)
 
@@ -389,6 +412,10 @@ class simple_sim:
         self.I_ex = np.zeros(numNeurons, dtype=np.int32)
         self.I_in = np.zeros(numNeurons, dtype=np.int32)
         self.w = np.zeros(numNeurons, dtype=np.int32)  # AdEx adaptation, unsigned 8-bit (0..255)
+        # Per-synapse delay buffer: delivery step -> [total, inhibitory] per-neuron weight sums.
+        # Keeping the inhibitory (negative-weight) part separate preserves the per-synapse sign
+        # routing into I_ex / I_in when the weights are finally delivered.
+        self.delay_buffer = {}
         self.firedNeurons = []  # np.array([], dtype=np.single)
 
     """
@@ -435,6 +462,36 @@ class simple_sim:
         self.axonWeights = Fxp(
             csr_matrix(A.transpose()), dtype=self.formatDict["synapse_weights"]
         )
+
+    def _gen_delay_groups(self):
+        """Group the synapses by delay.  None means no synapse is delayed (the original path).
+        Otherwise {delay: (axon_mask, neuron_mask)}, masks shaped like axonWeights/neuronWeights
+        (post x pre) with 1 where a synapse has that delay; mask None = every synapse."""
+        delays = {self.syn_delay} | {int(d) for d in self.synapse_delays.values()}
+        if delays == {0}:
+            self._delay_groups = None
+            return
+        if not self.synapse_delays:
+            self._delay_groups = {self.syn_delay: None}
+            return
+        nNeurons, nAxons = len(self.connections), len(self.axons)
+        masks = {d: (dok_array((nNeurons, nAxons), dtype=np.float32),
+                     dok_array((nNeurons, nNeurons), dtype=np.float32)) for d in delays}
+        for kind, pres, m in (("axon", self.axons, 0), ("neuron", self.connections, 1)):
+            for pre, value in pres.items():
+                for post, _w in (value if kind == "axon" else value[0]):
+                    d = int(self.synapse_delays.get((kind, pre, post), self.syn_delay))
+                    masks[d][m][post, pre] = 1
+        self._delay_groups = {d: (csr_matrix(ma), csr_matrix(mn)) for d, (ma, mn) in masks.items()}
+
+    def _synaptic_input(self, a, spikeVec, mask):
+        """This step's (total, inhibitory) weight sums per neuron for the synapses in `mask`."""
+        Wa, Wn = self.axonWeights.get_val(), self.neuronWeights.get_val()
+        if mask is not None:
+            Wa, Wn = Wa.multiply(mask[0]), Wn.multiply(mask[1])
+        total = _dense_int(Wa @ a + Wn @ spikeVec)
+        inh = _dense_int(_negative_part(Wa) @ a + _negative_part(Wn) @ spikeVec)
+        return total, inh
 
     def write_synapse(self, preIndex, postIndex, weight, axonFlag=False):
         ##breakpoint()
@@ -666,16 +723,39 @@ class simple_sim:
 
             # breakpoint()
             combinedUpdates = (membraneUpdates + membraneUpdatesAxon).transpose().get_val().toarray().flatten()
+            inh = None
+            # Per-synapse delay (64-bit synapse delay field): a weight sent in step t with delay d
+            # is delivered in Phase 2 of step t + d, exactly where an undelayed weight would land,
+            # so it enters I_ex/I_in at t + d and first moves V at t + d + 1 (test_bio_features_hw
+            # _model(): inputs shifted by syn_delay).  Not modelled: the 1,023-entry slot limit.
+            if self._delay_groups is not None:
+                total = np.zeros(nNeurons, dtype=np.int64)
+                inh = np.zeros(nNeurons, dtype=np.int64)
+                for d, mask in self._delay_groups.items():
+                    t_d, i_d = self._synaptic_input(a, spikeVec, mask)
+                    if d == 0:
+                        total += t_d
+                        inh += i_d
+                    elif t_d.any() or i_d.any():
+                        slot = self.delay_buffer.setdefault(
+                            self.stepNum + d,
+                            [np.zeros(nNeurons, dtype=np.int64), np.zeros(nNeurons, dtype=np.int64)])
+                        slot[0] += t_d
+                        slot[1] += i_d
+                due = self.delay_buffer.pop(self.stepNum, None)
+                if due is not None:
+                    total += due[0]
+                    inh += due[1]
+                combinedUpdates = total.astype(np.float64)
             # PSC neurons: each synapse is routed by the sign of ITS weight (RTL Phase 2):
             # weight >= 0 -> I_ex, weight < 0 -> I_in. Splitting the weight matrices keeps a
             # +300 and a -500 arriving in the same step apart (their net sum would be wrong).
             if psc_neurons.size > 0:
-                inh = (
-                    _negative_part(self.axonWeights.get_val()) @ a
-                    + _negative_part(self.neuronWeights.get_val()) @ spikeVec
-                )
-                inh = np.asarray(inh.todense() if hasattr(inh, "todense") else inh).flatten()
-                inh = np.rint(inh).astype(np.int64)
+                if inh is None:
+                    inh = _dense_int(
+                        _negative_part(self.axonWeights.get_val()) @ a
+                        + _negative_part(self.neuronWeights.get_val()) @ spikeVec
+                    )
                 total = np.rint(combinedUpdates).astype(np.int64)
                 exc = total - inh
                 self.I_ex[psc_neurons] = _wrap12(self.I_ex[psc_neurons].astype(np.int64) + exc[psc_neurons])

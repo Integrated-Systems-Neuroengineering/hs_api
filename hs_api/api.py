@@ -176,7 +176,8 @@ class CRI_network:
             self.simpleSim = simple_sim(
                 self.axons,
                 self.connections,
-                outputs=formatedOutputs
+                outputs=formatedOutputs,
+                syn_delay=syn_delay,
             )
 
     def set_perturbMag(self, perturbMag):
