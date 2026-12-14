@@ -15,6 +15,12 @@ def _wrap12(x):
     return ((x + 2048) & 0xFFF) - 2048
 
 
+def _wrap24(x):
+    """Two's-complement wrap to 24 bits, like the RTL's COBA product (hw_ref_model.wrap24)."""
+    x = np.asarray(x, dtype=np.int64)
+    return ((x + 8388608) & 0xFFFFFF) - 8388608
+
+
 def _negative_part(weights):
     """Keep only the negative (inhibitory) entries of a weight matrix, sparse or dense."""
     if hasattr(weights, "minimum"):
@@ -382,6 +388,7 @@ class simple_sim:
         )
         self.I_ex = np.zeros(numNeurons, dtype=np.int32)
         self.I_in = np.zeros(numNeurons, dtype=np.int32)
+        self.w = np.zeros(numNeurons, dtype=np.int32)  # AdEx adaptation, unsigned 8-bit (0..255)
         self.firedNeurons = []  # np.array([], dtype=np.single)
 
     """
@@ -506,6 +513,12 @@ class simple_sim:
         models = [self.connections[key][1] for key in self.connections.keys()]
         decay_exs = np.array([getattr(m, 'decay_ex', 0) for m in models], dtype=np.int64)
         decay_ins = np.array([getattr(m, 'decay_in', 0) for m in models], dtype=np.int64)
+        coba_modes = np.array([getattr(m, 'coba_mode', 0) for m in models], dtype=np.int64)
+        E_exs = np.array([getattr(m, 'E_ex', 0) for m in models], dtype=np.int64)
+        E_ins = np.array([getattr(m, 'E_in', 0) for m in models], dtype=np.int64)
+        decay_ws = np.array([getattr(m, 'decay_w', 0) for m in models], dtype=np.int64)
+        delta_ws = np.array([getattr(m, 'delta_w', 0) for m in models], dtype=np.int64)
+        psc_neurons = np.where((decay_exs > 0) | (decay_ins > 0))[0]
         threshs = self.get_theta()
         perturbs = self.get_perturbMag()
         lifNeurons = np.where(np.array(self.get_model()) == 2)[0]
@@ -556,6 +569,14 @@ class simple_sim:
             # TODO: you may be able to avoid the transpose if you use fortran ordering flatten
             self.firedNeurons = np.transpose(spiked_inds).flatten().tolist()
 
+            # AdEx spike increment, hw_ref_model.py:72: w = (w' + delta_w) & 0xFF.
+            # The simulator sees a spike at the top of the step AFTER the one where V crossed
+            # threshold, and w still holds that step's decayed w', so adding delta_w here and
+            # decaying below gives the same w sequence as the hardware.
+            if psc_neurons.size > 0 and len(spiked_inds[0]) > 0:
+                spiked_psc = np.intersect1d(spiked_inds[0], psc_neurons)
+                self.w[spiked_psc] = (self.w[spiked_psc].astype(np.int64) + delta_ws[spiked_psc]) & 0xFF
+
             # you'll need to do extra work here depending on neuron type
             # if self.neuronModel == 0:
             # memoryless neuron
@@ -567,6 +588,9 @@ class simple_sim:
             #breakpoint()
             #update LIF neurons
             #
+            # COBA driving force uses V as it was BEFORE the leak (RTL: Vn = V - leak + drive,
+            # drive computed from V[11:0]), so take a copy before the leak changes it.
+            V_pre_leak = np.rint(np.asarray(self.membranePotentials(), dtype=np.float64)).astype(np.int64)
             if lifNeurons.size > 0:
                 # Lambda >= 32 means no leak (hw_ref_model: "leak>=32 -> 0"). Clamping to 32 and
                 # floor-dividing is NOT the same for negative V: -492 // 2**32 = -1, so V would
@@ -583,15 +607,29 @@ class simple_sim:
             #   I' = wrap12((I * decay) >>> 12) for I_ex and I_in, then V += I_ex' + I_in'.
             #   >> on numpy ints is an arithmetic shift (floor), like the RTL's >>>, so a
             #   negative I_in decays toward -1, not 0.
-            psc_neurons = np.where((decay_exs > 0) | (decay_ins > 0))[0]
             if psc_neurons.size > 0:
                 I_ex = self.I_ex[psc_neurons].astype(np.int64)
                 I_in = self.I_in[psc_neurons].astype(np.int64)
                 self.I_ex[psc_neurons] = _wrap12((I_ex * decay_exs[psc_neurons]) >> 12)
                 self.I_in[psc_neurons] = _wrap12((I_in * decay_ins[psc_neurons]) >> 12)
+                dex = self.I_ex[psc_neurons].astype(np.int64)
+                din = self.I_in[psc_neurons].astype(np.int64)
+                # COBA (coba_mode=1), hw_ref_model.py:61-66: the decayed currents act as
+                # conductances scaled by the driving force (E - V), using only V's low 12 bits:
+                #   dex = wrap24(I_ex' * (E_ex - wrap12(V))) >>> 12   (same for I_in', E_in)
+                # CUBA (coba_mode=0) adds I_ex' + I_in' directly.
+                coba = coba_modes[psc_neurons] != 0
+                if coba.any():
+                    v12 = _wrap12(V_pre_leak[psc_neurons][coba])
+                    dex[coba] = _wrap24(dex[coba] * (E_exs[psc_neurons][coba] - v12)) >> 12
+                    din[coba] = _wrap24(din[coba] * (E_ins[psc_neurons][coba] - v12)) >> 12
+                # AdEx decay, hw_ref_model.py:56: w' = ((w * decay_w) & 0xFFFF) >> 8, every step.
+                # w' is unsigned and only ever subtracted: Vn = V + drive_ex + drive_in - w'.
+                w = self.w[psc_neurons].astype(np.int64)
+                self.w[psc_neurons] = ((w * decay_ws[psc_neurons]) & 0xFFFF) >> 8
                 self.membranePotentials[psc_neurons] = (
-                    self.membranePotentials[psc_neurons]
-                    + self.I_ex[psc_neurons] + self.I_in[psc_neurons]
+                    self.membranePotentials[psc_neurons] + dex + din
+                    - self.w[psc_neurons].astype(np.int64)
                 )
 
 

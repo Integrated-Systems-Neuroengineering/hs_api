@@ -114,7 +114,8 @@ class LIF_neuron(neuron_model):
 
     def __init__(self, theta, nu=-17, Lambda=63, refractory_max=0, dual_synapse_en=False, delay_value=0,
              shadow_uram_offset=0, legacy_noise_en=0,
-             soft_reset_en=False, decay_ex=0, decay_in=0, coba_mode=0, E_ex=0, E_in=0):
+             soft_reset_en=False, decay_ex=0, decay_in=0, coba_mode=0, E_ex=0, E_in=0,
+             decay_w=0, delta_w=0):
         self.theta = theta
         self.nu = nu
         self.Lambda = Lambda
@@ -126,6 +127,11 @@ class LIF_neuron(neuron_model):
         self.soft_reset_en = soft_reset_en
         self.decay_ex = decay_ex
         self.decay_in = decay_in
+        self.coba_mode = coba_mode
+        self.E_ex = E_ex
+        self.E_in = E_in
+        self.decay_w = decay_w  # AdEx adaptation decay, x256 (8-bit, CMD 13 bits 32:25)
+        self.delta_w = delta_w  # AdEx adaptation increment on spike (8-bit, CMD 13 bits 40:33)
 
     def get_theta(self):
         return self.theta
@@ -156,6 +162,12 @@ class LIF_neuron(neuron_model):
 
     def get_decay_in(self):
         return getattr(self, 'decay_in', 0)
+
+    def get_decay_w(self):
+        return getattr(self, 'decay_w', 0)
+
+    def get_delta_w(self):
+        return getattr(self, 'delta_w', 0)
 
     def get_shadow_uram_offset(self):
         return getattr(self, 'shadow_uram_offset', 0)
