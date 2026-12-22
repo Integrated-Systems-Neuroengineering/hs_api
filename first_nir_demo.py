@@ -11,7 +11,7 @@ Parameter mapping (NIR's continuous-time LIF -> our discrete-time LIF):
 
   Matching: dt/tau = 1/2^Lambda  =>  tau = 2^Lambda  (with dt=1)
   v_leak = 0   (our hardware has no resting-potential offset, always decays to 0)
-  r = 1        (no separate input resistance scaling in our model)
+  r = tau      (NIR scales input by r*dt/tau; our hardware adds it unscaled)
   v_reset = 0  (hard reset, matching our default reset mode)
   v_threshold -> theta directly
 """
@@ -30,7 +30,7 @@ nir_graph = nir.NIRGraph(
         "input": nir.Input(input_type={"input": np.array([1])}),
         "lif": nir.LIF(
             tau=np.array([tau], dtype=np.float32),
-            r=np.array([1.0], dtype=np.float32),
+            r=np.array([tau], dtype=np.float32),
             v_leak=np.array([0.0], dtype=np.float32),
             v_threshold=np.array([theta], dtype=np.float32),
             v_reset=np.array([0.0], dtype=np.float32),

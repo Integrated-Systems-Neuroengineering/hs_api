@@ -53,7 +53,7 @@ nir_graph = nir.NIRGraph(
         "linear_in": nir.Linear(weight=axon_weights),
         "lif": nir.LIF(
             tau=taus,
-            r=np.ones(4, dtype=np.float32),
+            r=taus,  # NIR scales input by r*dt/tau, so this imports weights as they are
             v_leak=np.zeros(4, dtype=np.float32),
             v_threshold=thetas,
             v_reset=np.zeros(4, dtype=np.float32),

@@ -14,7 +14,9 @@ Design (mirrors the shape our general importer already understands):
 Mapping (inverse of the read-side mapping worked out earlier):
   Lambda -> tau = 2^Lambda
   theta -> v_threshold directly
-  v_leak = 0, v_reset = 0, r = 1 (matching our hardware's fixed behavior)
+  r = tau, because NIR multiplies input by r*dt/tau per step (with dt = 1)
+  and our hardware adds weights to the membrane unscaled
+  v_leak = 0, v_reset = 0 (matching our hardware's fixed behavior)
 """
 import numpy as np
 import nir
@@ -49,7 +51,8 @@ def hiaer_spike_to_nir(axons, connections, outputs):
 
     # Build per-neuron theta/Lambda arrays from the connections dict's
     # LIF_neuron objects, then convert Lambda -> tau (inverse of read mapping)
-    thetas = np.zeros(n_neurons, dtype=np.float32)
+    # float64, since a 32-bit threshold doesn't always fit in float32
+    thetas = np.zeros(n_neurons, dtype=np.float64)
     taus = np.zeros(n_neurons, dtype=np.float32)
     for name, (_, neuron_obj) in connections.items():
         idx = neuron_index[name]
@@ -86,7 +89,7 @@ def hiaer_spike_to_nir(axons, connections, outputs):
             "linear_in": nir.Linear(weight=axon_weight_matrix),
             "lif": nir.LIF(
                 tau=taus,
-                r=np.ones(n_neurons, dtype=np.float32),
+                r=taus,
                 v_leak=np.zeros(n_neurons, dtype=np.float32),
                 v_threshold=thetas,
                 v_reset=np.zeros(n_neurons, dtype=np.float32),

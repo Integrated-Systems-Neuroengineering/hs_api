@@ -18,9 +18,14 @@ Current limitations (first general version, to be extended):
 - theta/Lambda are recovered via the tau/dt=2^Lambda mapping worked out
   earlier. A tau/dt that isn't 2^Lambda for an integer Lambda in 0-63 is
   replaced by the nearest one that is, with a warning.
-- Weights are imported unscaled, whatever dt is. In NIR's LIF equation the
-  input gain per step is r*dt/tau, so this is exact only when r = tau/dt
-  (which is what snnTorch exports). r is not checked.
+- v_leak and v_reset are ignored; every neuron leaks and resets to 0.
+
+Scaling: each weight is multiplied by its target neuron's input gain per step,
+r*dt/tau in NIR's LIF equation. The weights into a LIF node and its thresholds
+are then multiplied by one shared power of 2 so that they use the hardware's
+integer range, which leaves the spikes unchanged but makes membrane potentials
+read back from HiAER-Spike larger by that factor. A LIF node whose weights and
+thresholds are already integers that fit is not scaled.
 """
 import math
 import warnings
@@ -30,6 +35,9 @@ import nir
 from hs_api.neuron_models import LIF_neuron
 
 MAX_LAMBDA = 63
+MAX_WEIGHT = 2 ** 15 - 1  # 16-bit signed synaptic weight
+MAX_MEMBRANE = 2 ** 31 - 1  # 32-bit signed threshold and membrane potential
+MIN_PRECISE_WEIGHT = 128  # below this, rounding costs more than about 0.4%
 
 
 def tau_to_lambda(tau):
@@ -81,6 +89,72 @@ def _lambdas_for_lif(lif_name, taus, dt):
     return [lambdas[tau] for tau in taus]
 
 
+def _scale_to_hardware(lif_name, weights, thetas):
+    """
+    Scale a LIF node's weights and thresholds to integers by one shared factor.
+
+    One factor for the whole node, rather than one per neuron, keeps neurons
+    with equal thresholds equal: a core only holds 16 distinct neuron types.
+    A power of 2 adds no rounding error of its own.
+
+    Parameters
+    ----------
+    lif_name : str
+    weights : np.ndarray
+        All incoming weights, shape (neurons, sources), input gain applied.
+    thetas : np.ndarray
+        One threshold per neuron.
+
+    Returns
+    -------
+    (weights, thetas) as int64 arrays
+    """
+    if not (np.isfinite(weights).all() and np.isfinite(thetas).all()):
+        raise ValueError(
+            f"LIF node '{lif_name}': weights, r and v_threshold must be finite"
+        )
+
+    # The membrane wraps on overflow, so leave room above the threshold for one
+    # step of maximum input, plus rounding of each weight.
+    peak_weight = np.abs(weights).max(initial=0)
+    peak_membrane = (np.abs(thetas) + weights.clip(min=0).sum(axis=1)).max(initial=0)
+    max_membrane = MAX_MEMBRANE - weights.shape[1]
+
+    fits = peak_weight <= MAX_WEIGHT and peak_membrane <= max_membrane
+    if fits and _near_integer(weights).all() and _near_integer(thetas).all():
+        return np.rint(weights).astype(np.int64), np.rint(thetas).astype(np.int64)
+
+    room = min(
+        limit / peak
+        for limit, peak in ((MAX_WEIGHT, peak_weight), (max_membrane, peak_membrane))
+        if peak > 0
+    )
+    factor = 2.0 ** math.floor(math.log2(room))
+
+    int_weights = np.rint(weights * factor).astype(np.int64)
+    # Neurons fire strictly above theta and the membrane is an integer, so
+    # rounding theta down keeps the comparison the same.
+    thetas = thetas * factor
+    int_thetas = np.where(_near_integer(thetas), np.rint(thetas), np.floor(thetas))
+
+    has_input = (weights != 0).any(axis=1)
+    imprecise = has_input & (np.abs(int_weights).max(axis=1, initial=0) < MIN_PRECISE_WEIGHT)
+    if imprecise.any():
+        warnings.warn(
+            f"LIF node '{lif_name}': the weights into {imprecise.sum()} of "
+            f"{len(thetas)} neurons are too small compared with the node's largest "
+            f"weight or threshold to be represented accurately, and may become 0. "
+            f"Check r, tau and dt: weights are multiplied by r*dt/tau.",
+            stacklevel=3,  # point at the caller of import_nir_graph
+        )
+    return int_weights, int_thetas.astype(np.int64)
+
+
+def _near_integer(values):
+    """True where a value is an integer up to float32 storage error."""
+    return np.isclose(values, np.rint(values), rtol=1e-6, atol=0)
+
+
 def import_nir_graph(nir_graph, dt=1):
     """
     Convert a NIR graph into HiAER-Spike's (axons, connections, outputs) format.
@@ -91,7 +165,7 @@ def import_nir_graph(nir_graph, dt=1):
     dt : float
         Length of one HiAER-Spike timestep, in the same units as the graph's
         tau: e.g. 1e-3 for 1 ms steps when tau is in seconds. The default of 1
-        means tau is already in timesteps. Weights are not affected by dt.
+        means tau is already in timesteps.
 
     Returns
     -------
@@ -147,18 +221,18 @@ def import_nir_graph(nir_graph, dt=1):
     # Expand each LIF node into individually named neurons
     lif_names = [n for n, obj in nodes.items() if isinstance(obj, nir.LIF)]
     neuron_names_by_lif = {}
-    neuron_objs = {}
     for lif_name in lif_names:
         lif_node = nodes[lif_name]
         n = len(lif_node.tau)
         names = [f"{lif_name}_{i}" for i in range(n)]
         neuron_names_by_lif[lif_name] = names
-        lambdas = _lambdas_for_lif(lif_name, lif_node.tau, dt)
-        for i, name in enumerate(names):
-            theta = int(round(lif_node.v_threshold[i]))
-            neuron_objs[name] = LIF_neuron(theta=theta, nu=-17, Lambda=lambdas[i])
 
-    # Build axons from Input -> Linear -> LIF
+    # Collect what feeds each LIF node, as (source synapse lists, weight matrix)
+    # pairs. The synapses are only added once all of a node's inputs are known,
+    # because they share one scale factor.
+    inputs_by_lif = {lif_name: [] for lif_name in lif_names}
+    synapses = {name: [] for names in neuron_names_by_lif.values() for name in names}
+
     # Build axons from Input -> [Linear ->] LIF. Input may connect directly
     # to a LIF with no Linear in between (as in the single-neuron demo) --
     # treat that as an implicit identity connection (weight 1 per channel),
@@ -180,32 +254,21 @@ def import_nir_graph(nir_graph, dt=1):
                 f"makes sense when these match; a mismatched direct connection isn't "
                 f"supported."
             )
-        for axon_name, neuron_name in zip(input_axon_names, target_neurons):
-            axons[axon_name].append((neuron_name, 1))
+        inputs_by_lif[target_lif].append(
+            (list(axons.values()), np.eye(num_input_channels))
+        )
 
     for lin in feedforward_linears:
         if input_name in incoming[lin]:
             target_lif = outgoing[lin][0]
-            weight_matrix = nodes[lin].weight
-            target_neurons = neuron_names_by_lif[target_lif]
-            for neuron_idx, neuron_name in enumerate(target_neurons):
-                for axon_idx, axon_name in enumerate(input_axon_names):
-                    w = weight_matrix[neuron_idx, axon_idx]
-                    if w != 0:
-                        axons[axon_name].append((neuron_name, int(w)))
-
-    # Build connections: start every neuron with an empty outgoing list
-    connections = {name: ([], obj) for name, obj in neuron_objs.items()}
+            inputs_by_lif[target_lif].append(
+                (list(axons.values()), nodes[lin].weight)
+            )
 
     # Recurrent connections (within one LIF population)
     for lin, lif_name in recurrent_linears.items():
-        weight_matrix = nodes[lin].weight
-        neuron_list = neuron_names_by_lif[lif_name]
-        for target_idx, target_name in enumerate(neuron_list):
-            for source_idx, source_name in enumerate(neuron_list):
-                w = weight_matrix[target_idx, source_idx]
-                if w != 0:
-                    connections[source_name][0].append((target_name, int(w)))
+        sources = [synapses[name] for name in neuron_names_by_lif[lif_name]]
+        inputs_by_lif[lif_name].append((sources, nodes[lin].weight))
 
     # Feedforward connections between different LIF populations
     for lin in feedforward_linears:
@@ -215,14 +278,37 @@ def import_nir_graph(nir_graph, dt=1):
         target_lif = outgoing[lin][0] if outgoing[lin] else None
         if source_lif not in neuron_names_by_lif or target_lif not in neuron_names_by_lif:
             continue  # connects to something other than a LIF (e.g. straight to Output)
-        weight_matrix = nodes[lin].weight
-        source_neurons = neuron_names_by_lif[source_lif]
-        target_neurons = neuron_names_by_lif[target_lif]
-        for target_idx, target_name in enumerate(target_neurons):
-            for source_idx, source_name in enumerate(source_neurons):
-                w = weight_matrix[target_idx, source_idx]
-                if w != 0:
-                    connections[source_name][0].append((target_name, int(w)))
+        sources = [synapses[name] for name in neuron_names_by_lif[source_lif]]
+        inputs_by_lif[target_lif].append((sources, nodes[lin].weight))
+
+    # Scale each LIF node, then create its neurons and incoming synapses
+    connections = {}
+    for lif_name in lif_names:
+        lif_node = nodes[lif_name]
+        names = neuron_names_by_lif[lif_name]
+        lambdas = _lambdas_for_lif(lif_name, lif_node.tau, dt)
+
+        # Input gain per step from tau * dv/dt = (v_leak - v) + r * I
+        tau = np.asarray(lif_node.tau, dtype=np.float64)
+        gain = np.asarray(lif_node.r, dtype=np.float64) * dt / tau
+        sources = [source for group, _ in inputs_by_lif[lif_name] for source in group]
+        weights = np.hstack(
+            [np.empty((len(names), 0))]
+            + [np.asarray(w, dtype=np.float64) for _, w in inputs_by_lif[lif_name]]
+        )
+        int_weights, thetas = _scale_to_hardware(
+            lif_name,
+            weights * gain[:, np.newaxis],
+            np.asarray(lif_node.v_threshold, dtype=np.float64),
+        )
+
+        for target_idx, source_idx in np.argwhere(int_weights):
+            sources[source_idx].append(
+                (names[target_idx], int(int_weights[target_idx, source_idx]))
+            )
+        for name, theta, Lambda in zip(names, thetas, lambdas):
+            neuron = LIF_neuron(theta=int(theta), nu=-17, Lambda=Lambda)
+            connections[name] = (synapses[name], neuron)
 
     # Outputs: whichever LIF population feeds directly into Output
         # Outputs: either a LIF population feeds directly into Output (whole
@@ -264,7 +350,7 @@ if __name__ == "__main__":
             "input": nir.Input(input_type={"input": np.array([1])}),
             "lif": nir.LIF(
                 tau=np.array([tau], dtype=np.float32),
-                r=np.array([1.0], dtype=np.float32),
+                r=np.array([tau], dtype=np.float32),  # input gain 1
                 v_leak=np.array([0.0], dtype=np.float32),
                 v_threshold=np.array([theta], dtype=np.float32),
                 v_reset=np.array([0.0], dtype=np.float32),
@@ -301,7 +387,7 @@ if __name__ == "__main__":
             "linear_in": nir.Linear(weight=axon_weights),
             "lif": nir.LIF(
                 tau=taus,
-                r=np.ones(4, dtype=np.float32),
+                r=taus,  # input gain 1
                 v_leak=np.zeros(4, dtype=np.float32),
                 v_threshold=thetas,
                 v_reset=np.zeros(4, dtype=np.float32),
@@ -353,7 +439,7 @@ if __name__ == "__main__":
             "linear1": nir.Linear(weight=w_in),
             "lif1": nir.LIF(
                 tau=2.0 ** layer1_lambdas,
-                r=np.ones(2, dtype=np.float32),
+                r=2.0 ** layer1_lambdas,  # input gain 1
                 v_leak=np.zeros(2, dtype=np.float32),
                 v_threshold=layer1_thetas,
                 v_reset=np.zeros(2, dtype=np.float32),
@@ -361,7 +447,7 @@ if __name__ == "__main__":
             "linear2": nir.Linear(weight=w_out),
             "lif2": nir.LIF(
                 tau=2.0 ** layer2_lambdas,
-                r=np.ones(1, dtype=np.float32),
+                r=2.0 ** layer2_lambdas,  # input gain 1
                 v_leak=np.zeros(1, dtype=np.float32),
                 v_threshold=layer2_thetas,
                 v_reset=np.zeros(1, dtype=np.float32),
