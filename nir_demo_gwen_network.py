@@ -12,7 +12,7 @@ Original network (from Gwen's website example, simplified):
 
   axons: alpha -> a (w=3), alpha -> c (w=2), beta -> b (w=3)
   synapses: a -> b (w=1), a -> d (w=2), d -> c (w=1)
-  outputs: a, b
+  outputs: a, b (all four are monitored here so every spike can be checked)
 
 NIR graph shape: Input -> Linear(axon weights) -> LIF -> Linear(recurrent
 neuron weights) -> LIF (looped back) -> Output. The recurrent edge (LIF ->
@@ -113,7 +113,7 @@ for source_idx, source_name in enumerate(neuron_names):
             outgoing.append((target_name, int(w)))
     connections[source_name] = (outgoing, neuron_objs[source_name])
 
-outputs = ["a", "b"]
+outputs = neuron_names  # monitor all four so the full spike pattern can be checked
 
 print(f"\nImported axons: {axons}")
 print(f"Imported connections: { {k: (v[0], 'neuron_obj') for k, v in connections.items()} }")
@@ -121,10 +121,36 @@ print(f"Imported connections: { {k: (v[0], 'neuron_obj') for k, v in connections
 # ---- Step 3: build and run ----
 network = CRI_network(axons=axons, connections=connections, outputs=outputs, target="simpleSim")
 
-for step_num in range(1, 4):
-    inputs = ["alpha", "beta"] if step_num == 1 else []
-    spikes = network.step(inputs)
+# Both axons are driven every step. A neuron fires when its membrane is
+# strictly above theta at the start of a step, then resets and adds that
+# step's input, so a single input pulse (a = b = 3 = theta) never fires.
+#
+# The expected pattern covers every recurrent synapse:
+#   a -> b (w=1): b fires at step 4; from axon input alone it would fire at 5
+#   a -> d (w=2): d has no axon input, so it can only fire after three a spikes
+#   d -> c (w=1): c fires at step 9 only because of d's spike at step 8
+expected_spikes = [
+    set(),        # step 1
+    set(),        # step 2
+    {"a", "b"},   # step 3
+    {"b", "c"},   # step 4
+    {"a"},        # step 5
+    {"b"},        # step 6
+    {"a", "c"},   # step 7
+    {"b", "d"},   # step 8
+    {"a", "c"},   # step 9
+]
+
+actual_spikes = []
+for step_num in range(1, len(expected_spikes) + 1):
+    spikes = network.step(["alpha", "beta"])
     mp = network.read_membrane(outputs)
+    actual_spikes.append(set(spikes))
     print(f"Step {step_num}: spikes={spikes}, MP={mp}")
 
-print("\nPASS: NIR round-trip with Gwen's full 4-neuron recurrent network completed successfully")
+assert any(actual_spikes), "FAIL: no neuron fired"
+for step_num, (actual, expected) in enumerate(zip(actual_spikes, expected_spikes), start=1):
+    assert actual == expected, \
+        f"FAIL: step {step_num} spikes don't match, expected {sorted(expected)}, got {sorted(actual)}"
+
+print("\nPASS: Gwen's 4-neuron recurrent network, imported from NIR, fires exactly as expected")
