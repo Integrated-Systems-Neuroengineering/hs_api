@@ -16,12 +16,53 @@ Current limitations (first general version, to be extended):
 - All imported neurons use nu=-17 (no noise); NIR doesn't currently have a
   stochasticity field on LIF to translate from anyway.
 - theta/Lambda are recovered via the tau=2^Lambda mapping worked out
-  earlier; non-power-of-2 tau is rounded to the nearest Lambda (silently,
-  for now -- a warning system is future work per Leif's request).
+  earlier. A tau that isn't 2^Lambda for an integer Lambda in 0-63 is
+  replaced by the nearest one that is, with a warning.
 """
+import warnings
+
 import numpy as np
 import nir
 from hs_api.neuron_models import LIF_neuron
+
+MAX_LAMBDA = 63
+
+
+def tau_to_lambda(tau):
+    """
+    Return the Lambda in 0-63 whose 2^Lambda is nearest to tau.
+
+    Nearest means the smallest |tau - 2^Lambda|, with ties going to the
+    smaller Lambda. A tau outside [1, 2^63] is clamped to that range.
+    """
+    tau = float(tau)
+    if not tau > 0:  # also catches NaN
+        raise ValueError(f"tau must be positive, got tau={tau}")
+    if tau >= 2.0 ** MAX_LAMBDA:
+        return MAX_LAMBDA
+    return min(range(MAX_LAMBDA + 1), key=lambda Lambda: abs(tau - 2.0 ** Lambda))
+
+
+def _lambdas_for_lif(lif_name, taus):
+    """Lambda for each tau, warning once per distinct tau that is approximated."""
+    lambdas = {}
+    for tau in taus:
+        if tau in lambdas:
+            continue
+        try:
+            Lambda = tau_to_lambda(tau)
+        except ValueError as err:
+            raise ValueError(f"LIF node '{lif_name}': {err}") from None
+        lambdas[tau] = Lambda
+        if float(tau) != 2.0 ** Lambda:
+            in_range = 1 <= tau <= 2.0 ** MAX_LAMBDA
+            problem = "not a power of 2" if in_range else "outside the range 1 to 2^63"
+            warnings.warn(
+                f"LIF node '{lif_name}': tau={tau} is {problem}; "
+                f"using tau={2 ** Lambda} (Lambda={Lambda}) instead.",
+                stacklevel=3,  # point at the caller of import_nir_graph
+            )
+    return [lambdas[tau] for tau in taus]
 
 
 def import_nir_graph(nir_graph):
@@ -89,10 +130,10 @@ def import_nir_graph(nir_graph):
         n = len(lif_node.tau)
         names = [f"{lif_name}_{i}" for i in range(n)]
         neuron_names_by_lif[lif_name] = names
+        lambdas = _lambdas_for_lif(lif_name, lif_node.tau)
         for i, name in enumerate(names):
             theta = int(round(lif_node.v_threshold[i]))
-            Lambda = int(round(np.log2(lif_node.tau[i])))
-            neuron_objs[name] = LIF_neuron(theta=theta, nu=-17, Lambda=Lambda)
+            neuron_objs[name] = LIF_neuron(theta=theta, nu=-17, Lambda=lambdas[i])
 
     # Build axons from Input -> Linear -> LIF
     # Build axons from Input -> [Linear ->] LIF. Input may connect directly
