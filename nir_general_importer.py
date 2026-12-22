@@ -15,10 +15,14 @@ Current limitations (first general version, to be extended):
   additionally have its own recurrent Linear loop.
 - All imported neurons use nu=-17 (no noise); NIR doesn't currently have a
   stochasticity field on LIF to translate from anyway.
-- theta/Lambda are recovered via the tau=2^Lambda mapping worked out
-  earlier. A tau that isn't 2^Lambda for an integer Lambda in 0-63 is
+- theta/Lambda are recovered via the tau/dt=2^Lambda mapping worked out
+  earlier. A tau/dt that isn't 2^Lambda for an integer Lambda in 0-63 is
   replaced by the nearest one that is, with a warning.
+- Weights are imported unscaled, whatever dt is. In NIR's LIF equation the
+  input gain per step is r*dt/tau, so this is exact only when r = tau/dt
+  (which is what snnTorch exports). r is not checked.
 """
+import math
 import warnings
 
 import numpy as np
@@ -43,35 +47,51 @@ def tau_to_lambda(tau):
     return min(range(MAX_LAMBDA + 1), key=lambda Lambda: abs(tau - 2.0 ** Lambda))
 
 
-def _lambdas_for_lif(lif_name, taus):
+def _lambdas_for_lif(lif_name, taus, dt):
     """Lambda for each tau, warning once per distinct tau that is approximated."""
     lambdas = {}
     for tau in taus:
         if tau in lambdas:
             continue
+        steps = float(tau) / dt
         try:
-            Lambda = tau_to_lambda(tau)
-        except ValueError as err:
-            raise ValueError(f"LIF node '{lif_name}': {err}") from None
+            Lambda = tau_to_lambda(steps)
+        except ValueError:
+            raise ValueError(
+                f"LIF node '{lif_name}': tau must be positive, got tau={tau}"
+            ) from None
         lambdas[tau] = Lambda
-        if float(tau) != 2.0 ** Lambda:
-            in_range = 1 <= tau <= 2.0 ** MAX_LAMBDA
-            problem = "not a power of 2" if in_range else "outside the range 1 to 2^63"
-            warnings.warn(
-                f"LIF node '{lif_name}': tau={tau} is {problem}; "
-                f"using tau={2 ** Lambda} (Lambda={Lambda}) instead.",
-                stacklevel=3,  # point at the caller of import_nir_graph
+        # The tolerance absorbs float32 storage and division error, e.g.
+        # 0.016 / 1e-3 is not exactly 16.
+        if math.isclose(steps, 2.0 ** Lambda, rel_tol=1e-6):
+            continue
+        in_range = 1 <= steps <= 2.0 ** MAX_LAMBDA
+        problem = "not a power of 2" if in_range else "outside the range 1 to 2^63"
+        if dt == 1:
+            message = f"tau={tau} is {problem}; using tau={2 ** Lambda} (Lambda={Lambda})"
+        else:
+            message = (
+                f"tau={tau} is {steps:g} steps at dt={dt:g}, which is {problem}; "
+                f"using {2 ** Lambda} steps, tau={2 ** Lambda * dt:g} (Lambda={Lambda})"
             )
+        warnings.warn(
+            f"LIF node '{lif_name}': {message} instead.",
+            stacklevel=3,  # point at the caller of import_nir_graph
+        )
     return [lambdas[tau] for tau in taus]
 
 
-def import_nir_graph(nir_graph):
+def import_nir_graph(nir_graph, dt=1):
     """
     Convert a NIR graph into HiAER-Spike's (axons, connections, outputs) format.
 
     Parameters
     ----------
     nir_graph : nir.NIRGraph
+    dt : float
+        Length of one HiAER-Spike timestep, in the same units as the graph's
+        tau: e.g. 1e-3 for 1 ms steps when tau is in seconds. The default of 1
+        means tau is already in timesteps. Weights are not affected by dt.
 
     Returns
     -------
@@ -79,6 +99,9 @@ def import_nir_graph(nir_graph):
     connections : dict
     outputs : list
     """
+    if not (dt > 0 and math.isfinite(dt)):
+        raise ValueError(f"dt must be positive and finite, got dt={dt}")
+
     nodes = nir_graph.nodes
     edges = nir_graph.edges
 
@@ -130,7 +153,7 @@ def import_nir_graph(nir_graph):
         n = len(lif_node.tau)
         names = [f"{lif_name}_{i}" for i in range(n)]
         neuron_names_by_lif[lif_name] = names
-        lambdas = _lambdas_for_lif(lif_name, lif_node.tau)
+        lambdas = _lambdas_for_lif(lif_name, lif_node.tau, dt)
         for i, name in enumerate(names):
             theta = int(round(lif_node.v_threshold[i]))
             neuron_objs[name] = LIF_neuron(theta=theta, nu=-17, Lambda=lambdas[i])
